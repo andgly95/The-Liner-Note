@@ -222,17 +222,29 @@ export function ShelfDisplay({
     if (pool.length) setOpenId(pool[Math.floor(Math.random() * pool.length)].id);
   };
 
-  /* full screen (Android/Fire browsers; an installed app already is) */
+  /* full screen. An app installed from the shelf's own manifest already is;
+     one opened inside the main app (standalone) still shows Android's status
+     bar and taskbar, so there the first tap takes the screen — and again
+     after the 12 h reload, with nobody there to press a button. */
   const [canFullscreen, setCanFullscreen] = useState(false);
   useEffect(() => {
-    const check = () =>
-      setCanFullscreen(
-        !!document.fullscreenEnabled && !document.fullscreenElement && !window.matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches
-      );
+    const able = () =>
+      !!document.fullscreenEnabled && !document.fullscreenElement && !window.matchMedia("(display-mode: fullscreen)").matches;
+    const check = () => setCanFullscreen(able());
     check();
     document.addEventListener("fullscreenchange", check);
-    return () => document.removeEventListener("fullscreenchange", check);
-  }, []);
+    const onTap = () => {
+      if (kiosk && able() && window.matchMedia("(display-mode: standalone)").matches) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      }
+    };
+    // click, not pointerdown: a touch only counts as a user gesture on release
+    window.addEventListener("click", onTap, true);
+    return () => {
+      document.removeEventListener("fullscreenchange", check);
+      window.removeEventListener("click", onTap, true);
+    };
+  }, [kiosk]);
 
   if (!items) {
     return (
