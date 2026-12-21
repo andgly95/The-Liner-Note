@@ -84,7 +84,8 @@ From "I'm holding a copy of this" to the exact Discogs release, in your collecti
 - **The guide** (`/api/pressings/identify`, Opus 5.5) reads runouts, labels,
   formats, companies and collector notes for ≤ 40 pressings and streams markdown.
   It refers to pressings as `[name](#r-ID)`; the client renders those as chips
-  with an Add button. The prompt forbids inventing matrix numbers.
+  with Add and Remove (Remove = ruled out of the list, "Bring back" undoes it;
+  it never touches the Discogs collection). The prompt forbids inventing matrix numbers.
 - **The one write in the app**: `/api/pressings/add` → folder 1 of the SESSION
   user's collection — never a username from the request, so browsing a friend's
   collection cannot add to theirs. It checks for existing copies first (409) and

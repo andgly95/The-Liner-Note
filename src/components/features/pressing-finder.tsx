@@ -517,7 +517,7 @@ export function PressingFinder({ ownedReleaseIds }: PressingFinderProps) {
     ...FILTER_KEYS.flatMap(({ key, label }) => (filters[key].length ? [`${label}: ${filters[key].join(" + ")}`] : [])),
     ...(barcode ? [`Barcode ${barcode.code}`] : []),
     ...(runout.trim() ? [`Runout contains "${runout.trim()}"`] : []),
-    ...(ruledOut.size ? [`${ruledOut.size} ruled out from photos`] : []),
+    ...(ruledOut.size ? [`${ruledOut.size} already ruled out`] : []),
   ].join("; ");
 
   const talk = async (history: Turn[], ctx: { ids: number[]; filters: string }) => {
@@ -650,7 +650,9 @@ export function PressingFinder({ ownedReleaseIds }: PressingFinderProps) {
     );
   };
 
-  // [UK 1st](#r-123) → a chip that scrolls to that pressing, with Add.
+  // [UK 1st](#r-123) → a chip that scrolls to that pressing, with Add and
+  // Remove. Remove rules it out of the list here; it never touches Discogs, so
+  // beside "In your collection" it says "Not this one" instead.
   const guideMarkdown = {
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
       const m = href?.match(/^#r-(\d+)$/);
@@ -658,14 +660,23 @@ export function PressingFinder({ ownedReleaseIds }: PressingFinderProps) {
       const id = Number(m[1]);
       const out = ruledOut.has(id);
       return (
-        <span className="inline-flex items-center gap-1.5 align-baseline">
+        <span>
           <button
-            className={`font-medium underline underline-offset-2 ${out ? "text-muted-foreground line-through decoration-muted-foreground/50" : "text-primary decoration-primary/30"}`}
+            className={`mr-1.5 text-left font-medium underline underline-offset-2 ${out ? "text-muted-foreground line-through decoration-muted-foreground/50" : "text-primary decoration-primary/30"}`}
             onClick={() => document.getElementById(`pressing-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}
           >
             {children}
           </button>
-          {!out && <AddButton id={id} compact />}
+          {/* One unit, so a line break never parts Remove from Add. */}
+          <span className="inline-flex max-w-full flex-wrap items-center gap-1.5 align-middle my-0.5">
+            {!out && <AddButton id={id} compact />}
+            {guideCtx?.ids.includes(id) && (
+              <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs text-muted-foreground" onClick={() => setOut(id, !out)}>
+                {out ? <Undo2 className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
+                <span className="ml-1">{out ? "Bring back" : owned(id) ? "Not this one" : "Remove"}</span>
+              </Button>
+            )}
+          </span>
         </span>
       );
     },
@@ -1031,7 +1042,7 @@ export function PressingFinder({ ownedReleaseIds }: PressingFinderProps) {
       {ruledOut.size > 0 && (
         <p className="text-sm text-muted-foreground px-1 flex items-center gap-2">
           <Ban className="w-3.5 h-3.5" />
-          {ruledOut.size} ruled out by eye
+          {ruledOut.size} ruled out
           <button className="text-primary font-medium" onClick={() => { setRuledOut(new Set()); setThread((t) => t.map((x) => (x.role === "assistant" && x.ruled ? { ...x, undone: true } : x))); }}>
             Bring them back
           </button>
