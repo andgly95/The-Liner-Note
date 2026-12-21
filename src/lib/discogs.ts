@@ -48,16 +48,21 @@ function createSignature(
   consumerSecret: string,
   tokenSecret = ""
 ): string {
-  // Sort and encode parameters
-  const sortedParams = Object.keys(params)
-    .sort()
-    .map((key) => `${percentEncode(key)}=${percentEncode(params[key])}`)
+  // The query string is signed as parameters, not as part of the URL (RFC 5849
+  // §3.4.1). Discogs used to accept it the other way; as of Dec 2026 it
+  // answers 401. Pairs, not an object: format=Vinyl&format=Mono repeats a key.
+  const { origin, pathname, searchParams } = new URL(url);
+  const byValue = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const sortedParams = [...Object.entries(params), ...Array.from(searchParams)]
+    .map(([key, value]) => [percentEncode(key), percentEncode(value)])
+    .sort((a, b) => byValue(a[0], b[0]) || byValue(a[1], b[1]))
+    .map(([key, value]) => `${key}=${value}`)
     .join("&");
 
   // Create signature base string
   const signatureBase = [
     method.toUpperCase(),
-    percentEncode(url),
+    percentEncode(origin + pathname),
     percentEncode(sortedParams),
   ].join("&");
 
