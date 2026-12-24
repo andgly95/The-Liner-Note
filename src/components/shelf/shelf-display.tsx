@@ -9,10 +9,10 @@
 //
 // The tablet (not a friend's phone) can also, as its owner sets on their
 // profile: hear the record that's playing and show it ("Now spinning"; also
-// tapped by hand), and go dark at night, waking on a tap or when the camera
-// sees someone walk up.
+// tapped by hand), pick records for a mood (Claude, from this shelf only),
+// and go dark at night, waking on a tap or when the camera sees someone walk up.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Search, X, ChevronLeft, ChevronRight, Shuffle, Maximize, RotateCw, Mic, MicOff, Disc3, Square, Camera } from "lucide-react";
+import { Search, X, ChevronLeft, ChevronRight, Shuffle, Maximize, RotateCw, Mic, MicOff, Disc3, Square, Camera, Headphones } from "lucide-react";
 import type { ShelfItem, ShelfOptions, ShelfRelease } from "@/lib/shelf";
 import { useListener, type ListenStatus } from "./use-listener";
 import { allowCamera, permissionOf, useMotion } from "./use-motion";
@@ -182,6 +182,9 @@ export function ShelfDisplay({
   const [sort, setSort] = useState<Sort>("added");
   const [genre, setGenre] = useState<string | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
+  // Pick by mood: the sheet, and the picks a record opened from it swipes through.
+  const [moodOpen, setMoodOpen] = useState(false);
+  const [openList, setOpenList] = useState<ShelfItem[] | null>(null);
   // One artist's page: all of their records on the shelf.
   const [artist, setArtist] = useState<string | null>(null);
   const scrollBeforeArtist = useRef(0);
@@ -321,6 +324,8 @@ export function ShelfDisplay({
         return true;
       });
       setOpenId(null);
+      setMoodOpen(false);
+      setOpenList(null);
       setQuery("");
       setGenre(null);
       setSort("added");
@@ -361,6 +366,8 @@ export function ShelfDisplay({
   const openArtist = (name: string) => {
     if (!artist) scrollBeforeArtist.current = scroller.current?.scrollTop ?? 0;
     setOpenId(null);
+    setMoodOpen(false); // (the artist's page is on the wall, under the sheet)
+    setOpenList(null);
     setArtist(name);
     scroller.current?.scrollTo({ top: 0 });
   };
@@ -415,8 +422,10 @@ export function ShelfDisplay({
     );
   }
 
-  const openIndex = openId === null ? -1 : ordered.findIndex((i) => i.id === openId);
-  const opened = openIndex >= 0 ? ordered[openIndex] : openId !== null ? items.find((i) => i.id === openId) ?? null : null;
+  // A record opened from the mood picks swipes through the picks, not the wall.
+  const list = openList && openList.some((i) => i.id === openId) ? openList : ordered;
+  const openIndex = openId === null ? -1 : list.findIndex((i) => i.id === openId);
+  const opened = openIndex >= 0 ? list[openIndex] : openId !== null ? items.find((i) => i.id === openId) ?? null : null;
 
   return (
     <Stage swallowUntil={swallowUntil}>
@@ -456,6 +465,15 @@ export function ShelfDisplay({
               )}
             </label>
             <div className="hidden sm:block"><SortSwitch sort={sort} onChange={(v) => changeView(() => setSort(v))} /></div>
+            {kiosk && opts?.mood && (
+              <button
+                onClick={() => setMoodOpen(true)}
+                aria-label="Pick by mood"
+                className="h-11 shrink-0 inline-flex items-center gap-2 rounded-full bg-white/[0.07] ring-1 ring-white/[0.06] px-3 sm:pl-3.5 sm:pr-4 text-sm font-medium text-white/80 active:bg-white/20 transition-colors"
+              >
+                <Headphones className="w-[18px] h-[18px]" /><span className="hidden sm:inline">Mood</span>
+              </button>
+            )}
             <GlassButton onClick={surprise} label="Surprise me"><Shuffle className="w-[18px] h-[18px]" /></GlassButton>
             {listening && <EarButton status={ear.status} onAllow={ear.allow} />}
             {kiosk && canFullscreen && (
@@ -566,15 +584,25 @@ export function ShelfDisplay({
 
       {sections.length > 1 && <IndexRail sections={sections} scroller={scroller} />}
 
+      {moodOpen && (
+        <MoodSheet
+          token={token}
+          items={items}
+          covered={!!opened}
+          onClose={() => { setMoodOpen(false); setOpenList(null); }}
+          onOpen={(id, picks) => { setOpenList(picks); setOpenId(id); }}
+        />
+      )}
+
       {opened && (
         <RecordView
           key={opened.id}
           token={token}
           item={opened}
           onClose={() => setOpenId(null)}
-          prev={openIndex > 0 ? () => setOpenId(ordered[openIndex - 1].id) : undefined}
-          next={openIndex >= 0 && openIndex < ordered.length - 1 ? () => setOpenId(ordered[openIndex + 1].id) : undefined}
-          upNext={openIndex >= 0 ? ordered[openIndex + 1] : undefined}
+          prev={openIndex > 0 ? () => setOpenId(list[openIndex - 1].id) : undefined}
+          next={openIndex >= 0 && openIndex < list.length - 1 ? () => setOpenId(list[openIndex + 1].id) : undefined}
+          upNext={openIndex >= 0 ? list[openIndex + 1] : undefined}
           onArtist={artist === opened.artist ? undefined : () => openArtist(opened.artist)}
           spinning={spinning?.id === opened.id ? spinning : null}
           onSpin={kiosk ? () => (spinning?.id === opened.id ? setSpinning(null) : spin(opened)) : undefined}
@@ -582,7 +610,7 @@ export function ShelfDisplay({
       )}
 
       {/* what's on the turntable, while someone browses */}
-      {spinItem && !idle && (
+      {spinItem && !idle && !moodOpen && (
         <button
           onClick={() => setOpenId(spinItem.id)}
           className="absolute left-1/2 -translate-x-1/2 z-30 max-w-[min(30rem,calc(100vw-2rem))] flex items-center gap-3 rounded-full bg-[#1b1b1d]/90 backdrop-blur-xl ring-1 ring-white/10 py-2 pl-2 pr-5 shadow-[0_20px_40px_-12px_rgba(0,0,0,0.8)] animate-[shelf-rise_.5s_ease_both]"
@@ -1353,6 +1381,181 @@ function Ask({ icon, text, action, onAction }: { icon: React.ReactNode; text: st
         <span className="shrink-0 text-white/60">{icon}</span>
         <p className="flex-1 min-w-[12rem] text-sm text-white/70 leading-snug">{text}</p>
         <button onClick={onAction} className="shrink-0 h-9 px-4 rounded-full bg-white text-black text-sm font-medium active:bg-white/80">{action}</button>
+      </div>
+    </div>
+  );
+}
+
+/* ── pick by mood ───────────────────────────────────────────────────────── */
+
+const QUICK_MOODS = [
+  "Sunday morning coffee",
+  "Rainy afternoon",
+  "Dinner with friends",
+  "Late night, lights low",
+  "Something to dance to",
+  "Cooking something slow",
+  "Heartbroken",
+  "Turn it up",
+];
+
+interface MoodAnswer { mood: string; picks: { item: ShelfItem; reason: string }[]; shown: number[] }
+
+/** Say how you feel (or tap a mood) → six records off this shelf, and why.
+ *  The Pi asks Claude; a record opens on top, and swipes through the picks. */
+function MoodSheet({ token, items, covered, onClose, onOpen }: {
+  token: string;
+  items: ShelfItem[];
+  /** A record is open on top. */
+  covered: boolean;
+  onClose: () => void;
+  onOpen: (id: number, picks: ShelfItem[]) => void;
+}) {
+  const [text, setText] = useState("");
+  const [asking, setAsking] = useState<{ mood: string; more: boolean } | null>(null);
+  const [answer, setAnswer] = useState<MoodAnswer | null>(null);
+  const [error, setError] = useState<{ mood: string; more: boolean; message: string } | null>(null);
+  const ctrl = useRef<AbortController | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => () => ctrl.current?.abort(), []);
+
+  useEffect(() => {
+    if (covered) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [covered, onClose]);
+
+  const ask = async (mood: string, more = false) => {
+    const m = mood.trim();
+    if (!m) return;
+    ctrl.current?.abort();
+    const c = new AbortController();
+    ctrl.current = c;
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setError(null);
+    setAsking({ mood: m, more });
+    try {
+      const res = await fetch(`/api/shelf/${token}/mood`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mood: m, skip: more && answer ? answer.shown : [] }),
+        signal: c.signal,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "The picks didn't come back. Try again in a moment.");
+      const picks = (body.picks as { id: number; reason: string }[])
+        .map((p) => ({ item: items.find((i) => i.id === p.id), reason: p.reason }))
+        .filter((p): p is { item: ShelfItem; reason: string } => !!p.item);
+      if (!picks.length) throw new Error("Nothing on the shelf fit that. Try another mood.");
+      setAnswer((a) => ({ mood: m, picks, shown: [...(more && a ? a.shown : []), ...picks.map((p) => p.item.id)] }));
+      scroller.current?.scrollTo({ top: 0 });
+    } catch (e) {
+      if (c.signal.aborted) return;
+      setError({ mood: m, more, message: e instanceof Error ? e.message : "The picks didn't come back." });
+    } finally {
+      if (ctrl.current === c) setAsking(null);
+    }
+  };
+  const cancel = () => { ctrl.current?.abort(); setAsking(null); };
+  const again = () => { setAnswer(null); setError(null); setText(""); };
+
+  const glow = answer?.picks.find((p) => p.item.cover)?.item.cover;
+  const problem = error && (
+    <div className="mt-6 flex items-center gap-4 rounded-2xl bg-white/[0.06] ring-1 ring-white/10 px-5 py-4">
+      <p className="flex-1 text-white/75">{error.message}</p>
+      <button onClick={() => ask(error.mood, error.more)} className="shrink-0 rounded-full bg-white/10 px-4 py-2 text-sm text-white/85 active:bg-white/20">Try again</button>
+    </div>
+  );
+
+  return (
+    <div className="fixed inset-0 z-[35] flex flex-col bg-[#0b0b0c] animate-[shelf-fade_.3s_ease_both]" role="dialog" aria-label="Pick by mood">
+      {glow && !asking && (
+        <div
+          className="absolute -inset-[15%] bg-center bg-cover opacity-40 pointer-events-none"
+          style={{ backgroundImage: `url("${glow}")`, filter: "blur(90px) saturate(1.4) brightness(0.5)" }}
+        />
+      )}
+      <div className="relative flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-10" style={{ paddingTop: "calc(env(safe-area-inset-top) + 1.25rem)" }}>
+        {answer && !asking ? (
+          <button onClick={again} className="-ml-1.5 inline-flex items-center gap-1 rounded-full py-1.5 pl-1.5 pr-3 text-sm text-white/60 active:bg-white/10">
+            <ChevronLeft className="w-4 h-4" /> Moods
+          </button>
+        ) : <span />}
+        <GlassButton onClick={onClose} label="Close"><X className="w-[18px] h-[18px]" /></GlassButton>
+      </div>
+
+      <div ref={scroller} className="relative flex-1 overflow-y-auto overscroll-contain shelf-scroll px-4 sm:px-6 lg:px-10" style={{ paddingBottom: "max(2.5rem, env(safe-area-inset-bottom))" }}>
+        {asking ? (
+          <div className="min-h-full flex flex-col items-center justify-center gap-6 text-center pb-16">
+            <div className="w-24 h-24 rounded-full shelf-disc animate-[spin_3s_linear_infinite]" />
+            <p className="font-display text-2xl sm:text-3xl max-w-2xl">
+              {asking.more ? "Six more" : "Pulling records"} for <span className="italic">“{asking.mood}”</span>…
+            </p>
+            <p className="text-white/45">Reading the shelf. Usually ten seconds or so.</p>
+            <button onClick={cancel} className="rounded-full bg-white/10 px-5 py-2.5 text-white/75 active:bg-white/20">Cancel</button>
+          </div>
+        ) : answer ? (
+          <div className="max-w-5xl mx-auto pt-4 sm:pt-6">
+            <p className="text-[11px] uppercase tracking-[0.25em] text-white/45">Off the shelf, for</p>
+            <h2 className="mt-2 font-display text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.08] pb-[0.06em]">“{answer.mood}”</h2>
+            <ol className="mt-7 grid gap-3 sm:gap-4 landscape:md:grid-cols-2">
+              {answer.picks.map(({ item, reason }, i) => (
+                <li key={item.id} className="animate-[shelf-rise_.5s_ease_both]" style={{ animationDelay: `${i * 70}ms` }}>
+                  <button
+                    onClick={() => onOpen(item.id, answer.picks.map((p) => p.item))}
+                    className="w-full h-full flex gap-4 sm:gap-5 rounded-2xl bg-white/[0.05] ring-1 ring-white/[0.07] p-3 sm:p-4 text-left active:bg-white/[0.12] transition-colors"
+                  >
+                    <Cover item={item} eager className="w-24 h-24 sm:w-32 sm:h-32 shrink-0 rounded-[5px] shadow-[0_14px_30px_-12px_rgba(0,0,0,0.9)] ring-1 ring-white/[0.06]" />
+                    <span className="min-w-0 py-0.5">
+                      <span className="block text-[17px] sm:text-lg font-medium leading-snug text-white/95 line-clamp-2">{item.title}</span>
+                      <span className="block text-sm text-white/50 truncate">{item.artist}{yearOf(item) ? ` · ${yearOf(item)}` : ""}</span>
+                      <span className="mt-2 block text-[14px] sm:text-[15px] leading-relaxed text-white/75">{reason}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+            {problem}
+            <div className="mt-8 flex flex-wrap justify-center gap-2.5">
+              <button onClick={() => ask(answer.mood, true)} className="h-12 inline-flex items-center gap-2 rounded-full bg-white px-6 font-medium text-black active:bg-white/80">
+                <Shuffle className="w-4 h-4" /> Six more
+              </button>
+              <button onClick={again} className="h-12 inline-flex items-center gap-2 rounded-full bg-white/10 px-6 text-white/85 active:bg-white/20">
+                <Headphones className="w-4 h-4" /> Another mood
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="max-w-3xl mx-auto pt-6 sm:pt-12">
+            <p className="text-[11px] uppercase tracking-[0.25em] text-white/45">Pick by mood</p>
+            <h2 className="mt-2 font-display text-4xl sm:text-6xl font-semibold tracking-tight leading-none">What’s the mood?</h2>
+            <p className="mt-4 text-base sm:text-lg text-white/55">Six records off this shelf to fit it, and why.</p>
+            <div className="mt-8 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {QUICK_MOODS.map((q) => (
+                <button
+                  key={q}
+                  onClick={() => ask(q)}
+                  className="min-h-[3.75rem] rounded-2xl bg-white/[0.07] ring-1 ring-white/[0.06] px-4 py-3 text-left text-[15px] font-medium leading-tight text-white/85 active:bg-white/20 transition-colors"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+            <form className="mt-6 flex gap-2.5" onSubmit={(e) => { e.preventDefault(); ask(text); }}>
+              <input
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Or say it your way: snowed in, fire going…"
+                maxLength={200}
+                enterKeyHint="go"
+                className="flex-1 min-w-0 h-14 rounded-full bg-white/[0.07] px-5 text-[16px] text-white placeholder:text-white/35 outline-none ring-1 ring-white/[0.06] focus:ring-white/25 focus:bg-white/[0.1] transition"
+              />
+              <button type="submit" disabled={!text.trim()} className="h-14 shrink-0 rounded-full bg-white px-6 font-medium text-black disabled:opacity-30">Pick six</button>
+            </form>
+            {problem}
+          </div>
+        )}
       </div>
     </div>
   );

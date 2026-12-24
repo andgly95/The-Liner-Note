@@ -50,7 +50,7 @@ function people(credit: string): string[] {
   return Array.from(new Set([whole, ...parts].filter(Boolean)));
 }
 
-function sameArtist(a: string, b: string): boolean {
+export function sameArtist(a: string, b: string): boolean {
   const pa = people(a);
   const pb = people(b);
   return pa.some((x) => pb.includes(x));
@@ -58,7 +58,7 @@ function sameArtist(a: string, b: string): boolean {
 
 /** "Abbey Road" vs "Abbey Road (Super Deluxe Edition)": equal once normalised;
  *  else one inside the other, if the shorter is a real title (not "Live"). */
-function closeTitle(a: string, b: string): 0 | 1 | 2 {
+export function closeTitle(a: string, b: string): 0 | 1 | 2 {
   let best: 0 | 1 | 2 = 0;
   for (const x of alternatives(a)) {
     for (const y of alternatives(b)) {

@@ -34,6 +34,7 @@ function optionsChange(o: unknown): Partial<ShelfOptions> | null {
   const out: Partial<ShelfOptions> = {};
   if (typeof v.listen === "boolean") out.listen = v.listen;
   if (typeof v.motion === "boolean") out.motion = v.motion;
+  if (typeof v.mood === "boolean") out.mood = v.mood;
   if (v.night === null) out.night = null;
   else if (v.night && typeof v.night === "object") {
     const n = v.night as Record<string, unknown>;

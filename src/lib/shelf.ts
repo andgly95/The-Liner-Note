@@ -34,7 +34,7 @@ export interface ShelfRow {
   snapshot: string | null;
   snapshot_at: number | null;
   created_at: number;
-  options: string | null;     // ShelfOptions as JSON; NULL = all off
+  options: string | null;     // ShelfOptions as JSON; NULL = defaults (only Mood on)
 }
 
 /** What the tablet does beyond showing the wall — set by the owner on their
@@ -46,6 +46,9 @@ export interface ShelfOptions {
   night: { from: string; to: string } | null;
   /** While dark, the front camera watches for someone walking up. */
   motion: boolean;
+  /** A Mood button: say how you feel, Claude picks records from the shelf.
+   *  On unless turned off (it needs nothing from the tablet). */
+  mood: boolean;
 }
 
 /** One record on the shelf — what the grid needs, nothing personal. */
@@ -121,7 +124,7 @@ export function shelfOptions(shelf: ShelfRow): ShelfOptions {
   let o: Partial<ShelfOptions> = {};
   try { o = shelf.options ? JSON.parse(shelf.options) : {}; } catch {}
   const night = o.night && TIME.test(o.night.from) && TIME.test(o.night.to) && o.night.from !== o.night.to ? o.night : null;
-  return { listen: o.listen === true, night, motion: o.motion === true && !!night };
+  return { listen: o.listen === true, night, motion: o.motion === true && !!night, mood: o.mood !== false };
 }
 
 export function saveShelfOptions(userId: number, change: Partial<ShelfOptions>): ShelfOptions | null {

@@ -2,10 +2,10 @@
 
 // Your shelf display, from your profile: turn it on, get the code to type on
 // the tablet, rename it, refresh it, change the link, turn it off — and what
-// the tablet does besides (hear what's playing, dark at night, wake on
-// motion), with what has played on it.
+// the tablet does besides (hear what's playing, pick by mood, dark at night,
+// wake on motion), with what has played on it.
 import { useEffect, useState } from "react";
-import { Camera, Copy, Check, ExternalLink, Loader2, Mic, Moon, RefreshCw, Share2, Tablet, Users } from "lucide-react";
+import { Camera, Copy, Check, ExternalLink, Headphones, Loader2, Mic, Moon, RefreshCw, Share2, Tablet, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
 import { sendLink } from "./share-collection";
@@ -19,7 +19,7 @@ interface Status {
   count?: number | null;
   saved?: number;
   snapshotAt?: number | null;
-  options?: { listen: boolean; night: { from: string; to: string } | null; motion: boolean };
+  options?: { listen: boolean; night: { from: string; to: string } | null; motion: boolean; mood: boolean };
   canListen?: boolean;
   spins?: { releaseId: number; artist: string; title: string; how: "heard" | "tapped"; startedAt: number }[];
 }
@@ -69,7 +69,7 @@ export function ShelfSettings() {
 
   if (!s) return null;
   const link = s.token ? `${origin}/shelf/${s.token}` : "";
-  const o = s.options ?? { listen: false, night: null, motion: false };
+  const o = s.options ?? { listen: false, night: null, motion: false, mood: true };
   const setOptions = (change: Partial<typeof o>) => act("options", { options: change });
   const saveHours = () => {
     if (hours && o.night && hours.from && hours.to && hours.from !== hours.to && (hours.from !== o.night.from || hours.to !== o.night.to)) setOptions({ night: hours });
@@ -174,6 +174,14 @@ export function ShelfSettings() {
           on={o.listen}
           disabled={!!busy || (!s.canListen && !o.listen)}
           onChange={(v) => setOptions({ listen: v })}
+        />
+        <Toggle
+          icon={<Headphones />}
+          title="Pick by mood"
+          detail="A Mood button on the tablet: tap a mood or type one, and Claude picks six records from this shelf, with a line on why each fits. Up to 40 a day."
+          on={o.mood}
+          disabled={!!busy}
+          onChange={(v) => setOptions({ mood: v })}
         />
         <Toggle
           icon={<Moon />}

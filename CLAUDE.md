@@ -305,7 +305,7 @@ their record shelf. Owner turns it on from their profile (`ShelfSettings`).
 - **The tablet's options** (`shelves.options`, migration 10; `ShelfOptions`):
   set on the profile, read by the tablet from the SSR'd page and
   `GET /api/shelf/[token]/state` every 2 min. Every tablet-only route
-  (`state`, `listen`, `spin`) uses `shelfForTablet` — the friends' link 404s.
+  (`state`, `listen`, `spin`, `mood`) uses `shelfForTablet` — the friends' link 404s.
 - **Now spinning** (`use-listener.ts`, `/api/shelf/[token]/listen`,
   `shelf-listen.ts`, `shelf-match.ts`): with "Hear what's playing" on, the
   tablet measures the microphone locally and sends a 10 s clip (WebM/Opus,
@@ -332,6 +332,18 @@ their record shelf. Owner turns it on from their profile (`ShelfSettings`).
   coming on) and wakes the slideshow for
   2 min; nothing leaves the tablet. Permission prompts never appear on the
   dark screen: the wall shows "Allow the microphone/camera" banners instead.
+- **Pick by mood** (`shelf-mood.ts`, `/api/shelf/[token]/mood`, `MoodSheet`):
+  the dashboard's Mood, on the tablet — eight quick moods or a typed one →
+  six records from THIS snapshot, each with a line on why. The shelf goes to
+  Claude as numbered lines (two cached system blocks: instructions, shelf);
+  each pick names number + artist + album, and `resolvePick` keeps it only if
+  they agree (else finds it by name), so nothing off the shelf gets through.
+  `options.mood` is ON unless turned off. No sign-in on the tablet, so no
+  `aiUser()`: tablet code only, capped per shelf in memory (12/h,
+  `SHELF_MOODS_PER_DAY` = 40), and the same mood on the same snapshot is
+  answered from memory for 6 h (dev's recompiles forget it). "Six more" sends
+  the ids shown as `skip`. A pick opens the record on top, swiping through
+  the picks; the 90 s idle closes the sheet. ~6–16 s on Opus 5.5.
 
 
 ## The AI tools (More sheet)
