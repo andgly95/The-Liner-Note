@@ -34,6 +34,7 @@ import { UserSwitcher } from "@/components/features/user-switcher";
 import { WhatItIs } from "@/components/features/collection-overview";
 import { ShareCollectionButton } from "@/components/social/share-collection";
 import type { CompressedCollection, DiscogsCollectionItem } from "@/types/discogs";
+import { cleanArtists } from "@/lib/optimize-collection";
 
 interface User {
   id: number;
@@ -484,7 +485,7 @@ export default function Dashboard() {
               <div className="-mx-4 px-4 scroll-px-4 flex gap-3 overflow-x-auto snap-x snap-mandatory no-scrollbar pb-1">
                 {recent.map((item) => {
                   const basic = item.basic_information;
-                  const artist = basic.artists.map((a) => a.name.replace(/\s\(\d+\)$/, "").replace(/\*$/, "")).join(", ");
+                  const artist = cleanArtists(basic.artists.map((a) => a.name));
                   const thumb = basic.cover_image || basic.thumb;
                   return (
                     <div key={item.instance_id} className="w-28 sm:w-32 shrink-0 snap-start">

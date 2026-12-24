@@ -300,6 +300,10 @@ their record shelf. Owner turns it on from their profile (`ShelfSettings`).
 - **Artists**: the fourth order ("Artists") is a grid of circles, A–Z; tapping
   one (or the artist name in a record) opens their page — every record, oldest
   first, swiping through only theirs. "A–Z" is records in artist order.
+  Local pressings credit the artist twice — "Anri (2)" `=` the same artist
+  under its local name (杏里, Битлз) — so `artistLine` keeps each artist (by
+  Discogs id, else name) once; it used to read "Anri = Anri" and split the
+  artist in two. The dashboard does the same through `cleanArtists`.
 - **New on the shelf**: records added in the last 7 days get a "New" tag on
   the wall and come round every fourth slide, tagged, in the slideshow.
 - **The tablet's options** (`shelves.options`, migration 10; `ShelfOptions`):

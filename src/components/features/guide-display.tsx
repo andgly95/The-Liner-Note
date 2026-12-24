@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { ListeningGuideResult } from "@/lib/analysis-schemas";
 import type { DiscogsCollectionItem } from "@/types/discogs";
+import { cleanArtists } from "@/lib/optimize-collection";
 
 interface GuideDisplayProps {
   items?: DiscogsCollectionItem[];
@@ -39,8 +40,7 @@ interface SavedGuide {
 
 const STORAGE_KEY = "linernote-listening-guides";
 
-const artistOf = (it: DiscogsCollectionItem) =>
-  it.basic_information.artists.map((a) => a.name).join(", ");
+const artistOf = (it: DiscogsCollectionItem) => cleanArtists(it.basic_information.artists.map((a) => a.name));
 
 function safeWrite(value: string) {
   try {

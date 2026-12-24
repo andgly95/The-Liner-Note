@@ -10,6 +10,7 @@ import Image from "next/image";
 import { Search, Disc3, Star, Shuffle, X, ChevronDown, BarChart3 } from "lucide-react";
 import type { DiscogsCollectionItem } from "@/types/discogs";
 import { originalYear } from "@/lib/collection-years";
+import { cleanArtists } from "@/lib/optimize-collection";
 import { DecadeChart } from "./decade-chart";
 
 interface CollectionBrowserProps {
@@ -39,8 +40,8 @@ const SORT_LABELS: Record<SortKey, string> = {
 
 const ALL = "";
 
-const artistName = (it: DiscogsCollectionItem) =>
-  it.basic_information.artists.map((a) => a.name.replace(/\s\(\d+\)$/, "").replace(/\*$/, "")).join(", ");
+// (cleanArtists: a local pressing's "Anri = 杏里" credit is one artist, not "Anri, Anri".)
+const artistName = (it: DiscogsCollectionItem) => cleanArtists(it.basic_information.artists.map((a) => a.name));
 const artistKey = (it: DiscogsCollectionItem) => artistName(it).toLowerCase().replace(/^the\s+/, "");
 const decadeLabel = (d: number) => `${d}s`;
 

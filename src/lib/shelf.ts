@@ -178,10 +178,27 @@ export function deleteShelf(userId: number) {
 
 const cleanArtist = (name: string) => name.replace(/\s\(\d+\)$/, "").replace(/\*$/, "");
 
-export function artistLine(artists: Pick<DiscogsArtist, "name" | "join">[] | undefined): string {
+/** "Bill Evans & Jim Hall": each artist once, with Discogs' joins. A local
+ *  pressing credits the artist twice — by name, then "=" the same artist
+ *  again under the local name (杏里, Битлз) — which read "Anri = Anri" and
+ *  made a second Anri on the Artists page. The repeat is dropped. */
+export function artistLine(artists: Pick<DiscogsArtist, "name" | "join" | "id">[] | undefined): string {
   if (!artists?.length) return "Unknown artist";
-  return artists
-    .map((a, i) => cleanArtist(a.name) + (i < artists.length - 1 ? (a.join ? ` ${a.join.trim()} ` : ", ") : ""))
+  const kept: { name: string; join: string }[] = [];
+  const seen = new Set<string>();
+  for (const a of artists) {
+    const name = cleanArtist(a.name);
+    const keys = [name.toLowerCase(), ...(a.id ? [`#${a.id}`] : [])];
+    if (keys.some((k) => seen.has(k))) {
+      // (Its join is what links it to the next artist, if any.)
+      if (kept.length) kept[kept.length - 1].join = a.join ?? "";
+      continue;
+    }
+    keys.forEach((k) => seen.add(k));
+    kept.push({ name, join: a.join ?? "" });
+  }
+  return kept
+    .map((a, i) => a.name + (i < kept.length - 1 ? (a.join.trim() ? ` ${a.join.trim()} ` : ", ") : ""))
     .join("")
     .replace(/\s+,/g, ",");
 }
