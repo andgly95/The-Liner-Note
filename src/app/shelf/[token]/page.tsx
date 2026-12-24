@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { notFound } from "next/navigation";
-import { isShareToken, itemsForClient, shelfForToken, shelfItems } from "@/lib/shelf";
+import { isShareToken, itemsForClient, shelfForToken, shelfItems, shelfOptions } from "@/lib/shelf";
+import { auddToken } from "@/lib/shelf-listen";
 import { ShelfDisplay } from "@/components/shelf/shelf-display";
 
 export const dynamic = "force-dynamic";
@@ -45,6 +46,9 @@ export default async function ShelfPage({ params }: { params: { token: string } 
       title={shelf.title}
       initial={initial && { items: itemsForClient(initial.items, token), at: initial.at }}
       kiosk={!shared}
+      // The tablet's options (microphone, night, camera) — never on a friend's phone.
+      options={shared ? null : shelfOptions(shelf)}
+      canListen={!shared && !!auddToken()}
     />
   );
 }

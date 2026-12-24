@@ -4,8 +4,9 @@ import { discogsClient } from "@/lib/discogs";
 import { currentUser } from "@/lib/auth/session";
 import { json, needSignIn } from "@/lib/auth/respond";
 import {
-  deleteShelf, ensureShareToken, savedCount, formatToken, refreshShelf, renameShelf, rotateShareToken, rotateShelfToken, shelfForUser, upsertShelf, type ShelfRow,
+  deleteShelf, ensureShareToken, savedCount, formatToken, refreshShelf, renameShelf, rotateShareToken, rotateShelfToken, saveShelfOptions, shelfForUser, shelfOptions, upsertShelf, type ShelfOptions, type ShelfRow,
 } from "@/lib/shelf";
+import { auddToken, recentSpins } from "@/lib/shelf-listen";
 import type { DiscogsSession } from "@/types/discogs";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,28 @@ function status(s: ShelfRow | null) {
   if (!s) return { enabled: false };
   const count = s.snapshot ? (JSON.parse(s.snapshot) as unknown[]).length : null;
   const shareToken = s.share_token ?? ensureShareToken(s.user_id)?.share_token;
-  return { enabled: true, token: s.token, code: formatToken(s.token), shareToken, title: s.title, count, saved: savedCount(s), snapshotAt: s.snapshot_at };
+  return {
+    enabled: true, token: s.token, code: formatToken(s.token), shareToken, title: s.title, count, saved: savedCount(s), snapshotAt: s.snapshot_at,
+    options: shelfOptions(s), canListen: !!auddToken(), spins: recentSpins(s.user_id),
+  };
+}
+
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** The options a request may change, and nothing else. */
+function optionsChange(o: unknown): Partial<ShelfOptions> | null {
+  if (!o || typeof o !== "object") return null;
+  const v = o as Record<string, unknown>;
+  const out: Partial<ShelfOptions> = {};
+  if (typeof v.listen === "boolean") out.listen = v.listen;
+  if (typeof v.motion === "boolean") out.motion = v.motion;
+  if (v.night === null) out.night = null;
+  else if (v.night && typeof v.night === "object") {
+    const n = v.night as Record<string, unknown>;
+    if (typeof n.from !== "string" || typeof n.to !== "string" || !TIME.test(n.from) || !TIME.test(n.to) || n.from === n.to) return null;
+    out.night = { from: n.from, to: n.to };
+  }
+  return out;
 }
 
 export async function GET() {
@@ -65,6 +87,11 @@ export async function POST(req: Request) {
   if (action === "rename" && title) renameShelf(user.id, title);
   else if (action === "rotate") rotateShelfToken(user.id);
   else if (action === "rotate-share") rotateShareToken(user.id);
+  else if (action === "options") {
+    const change = optionsChange(body.options);
+    if (!change) return json({ error: "Those times don't work" }, 400);
+    saveShelfOptions(user.id, change);
+  }
   else if (action === "refresh") {
     try {
       await refreshShelf(shelf);

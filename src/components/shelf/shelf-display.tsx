@@ -5,15 +5,27 @@
 // and open a record (sleeve, disc sliding out, tracklist by side, flip to the
 // back), or browse by artist — every artist on the shelf, then all of theirs.
 // Left alone it becomes a slow slideshow and resets itself for the next
-// person. Read-only: there is nothing here that can change anything.
+// person. Read-only: there is nothing here that can change the collection.
+//
+// The tablet (not a friend's phone) can also, as its owner sets on their
+// profile: hear the record that's playing and show it ("Now spinning"; also
+// tapped by hand), and go dark at night, waking on a tap or when the camera
+// sees someone walk up.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Search, X, ChevronLeft, ChevronRight, Shuffle, Maximize, RotateCw } from "lucide-react";
-import type { ShelfItem, ShelfRelease } from "@/lib/shelf";
+import { Search, X, ChevronLeft, ChevronRight, Shuffle, Maximize, RotateCw, Mic, MicOff, Disc3, Square, Camera } from "lucide-react";
+import type { ShelfItem, ShelfOptions, ShelfRelease } from "@/lib/shelf";
+import { useListener, type ListenStatus } from "./use-listener";
+import { allowCamera, permissionOf, useMotion } from "./use-motion";
 
 const IDLE_MS = 90_000;          // untouched this long → slideshow
 const SLIDE_MS = 11_000;         // one record per slide
 const POLL_MS = 30 * 60_000;     // re-read the shelf
 const RELOAD_AFTER_MS = 12 * 3600_000; // fresh code + memory, but only while idle
+const STATE_MS = 2 * 60_000;     // re-read the owner's options for the tablet
+const NEW_MS = 7 * 24 * 3600_000; // "New on the shelf" for a week
+const MOTION_AWAKE_MS = 2 * 60_000; // someone walked up: the slideshow this long
+const HEARD_FOR_MS = 40 * 60_000;   // a record heard, not heard again since: done
+const TAPPED_FOR_MS = 60 * 60_000;  // "Spinning this" without the microphone: done
 
 type Sort = "added" | "artist" | "year" | "artists";
 const SORTS: { id: Sort; label: string }[] = [
@@ -75,6 +87,70 @@ function groupArtists(items: ShelfItem[]): Artist[] {
 
 const plural = (n: number, w: string) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
 
+/** Went into the collection in the last week. */
+const isNew = (i: ShelfItem, now = Date.now()) => {
+  const t = Date.parse(i.added);
+  return Number.isFinite(t) && now - t < NEW_MS;
+};
+
+const minutesOf = (hhmm: string) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
+/** Inside the night hours, which may run past midnight ("23:00"–"07:00"). */
+function isNight(night: { from: string; to: string }, d: Date) {
+  const t = d.getHours() * 60 + d.getMinutes();
+  const a = minutesOf(night.from);
+  const b = minutesOf(night.to);
+  return a < b ? t >= a && t < b : t >= a || t < b;
+}
+
+type Track = ShelfRelease["tracks"][number];
+/** A record's sides: "A1, A2, B1" → Side A, Side B; "1-1, 2-1" → Disc 1, Disc 2. */
+const sideOf = (position: string) => position.match(/^([A-Z])/)?.[1] ?? (position.match(/^(\d+)-/)?.[1] ? `Disc ${position.split("-")[0]}` : "");
+function groupSides(tracks: Track[]) {
+  const groups: { side: string; tracks: Track[] }[] = [];
+  for (const t of tracks) {
+    const side = sideOf(t.position);
+    let g = groups[groups.length - 1];
+    if (!g || g.side !== side) groups.push((g = { side, tracks: [] }));
+    g.tracks.push(t);
+  }
+  return groups;
+}
+const secondsOf = (d: string | null) => {
+  const p = d?.split(":").map(Number);
+  return p && p.length >= 2 && p.every(Number.isFinite) ? p.reduce((a, b) => a * 60 + b, 0) : null;
+};
+
+/** What's playing on the shelf's turntable. */
+interface Spinning {
+  id: number;
+  how: "heard" | "tapped";
+  /** Last heard (or tapped). */
+  at: number;
+  /** The track it was heard at, and when that track began. */
+  track: { position: string; startedAt: number } | null;
+}
+
+/** The track playing now: the one heard, walked on by the tracklist's
+ *  times — never past the end of its side. */
+function currentPosition(rel: ShelfRelease | "failed" | null, track: Spinning["track"], now: number): string | null {
+  if (!track) return null;
+  if (!rel || rel === "failed") return track.position;
+  const tracks = rel.tracks;
+  let i = tracks.findIndex((t) => t.position === track.position);
+  if (i < 0) return track.position;
+  let start = track.startedAt;
+  for (;;) {
+    const d = secondsOf(tracks[i].duration);
+    const next = tracks[i + 1];
+    if (!d || !next || sideOf(next.position) !== sideOf(tracks[i].position)) break;
+    const end = start + d * 1000 + 1500; // a breath between tracks
+    if (now < end) break;
+    start = end;
+    i++;
+  }
+  return tracks[i].position;
+}
+
 const sinceLine = (iso: string) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
@@ -87,12 +163,18 @@ export function ShelfDisplay({
   title,
   initial,
   kiosk = true,
+  options = null,
+  canListen = false,
 }: {
   token: string;
   title: string;
   initial: { items: ShelfItem[]; at: number } | null;
   /** The tablet on the shelf. Off for the link sent to a friend's phone. */
   kiosk?: boolean;
+  /** The owner's options for the tablet (null on a friend's phone). */
+  options?: ShelfOptions | null;
+  /** The Pi can name what it hears (it has an AudD key). */
+  canListen?: boolean;
 }) {
   const [items, setItems] = useState<ShelfItem[] | null>(initial?.items ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -129,6 +211,82 @@ export function ShelfDisplay({
     return () => clearInterval(t);
   }, [load]);
 
+  /* the owner's options, changed on their profile */
+  const [opts, setOpts] = useState<ShelfOptions | null>(kiosk ? options : null);
+  const [listenOk, setListenOk] = useState(canListen);
+  useEffect(() => {
+    if (!kiosk) return;
+    const get = () =>
+      fetch(`/api/shelf/${token}/state`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((b: { options: ShelfOptions; canListen: boolean } | null) => {
+          if (!b) return;
+          setOpts((o) => (JSON.stringify(o) === JSON.stringify(b.options) ? o : b.options));
+          setListenOk(b.canListen);
+        })
+        .catch(() => {});
+    const t = setInterval(get, STATE_MS);
+    return () => clearInterval(t);
+  }, [kiosk, token]);
+
+  /* now spinning: heard by the microphone, or tapped */
+  const [spinning, setSpinning] = useState<Spinning | null>(null);
+  const spinningNow = useRef(spinning);
+  spinningNow.current = spinning;
+  const strangers = useRef(0); // songs heard in a row that aren't on the shelf
+  const listening = kiosk && !!opts?.listen && listenOk;
+  const ear = useListener({
+    token,
+    enabled: listening,
+    onHeard: (h) => {
+      strangers.current = 0;
+      setSpinning((s) => ({
+        id: h.id,
+        how: "heard",
+        at: Date.now(),
+        track: h.position
+          ? { position: h.position, startedAt: h.at - (h.timecode ?? 0) * 1000 }
+          : s?.id === h.id ? s.track : null,
+      }));
+    },
+    // Twice in a row a song that isn't on the shelf: the record's finished
+    // and something else is on.
+    onMiss: (heardSomething) => {
+      if (!heardSomething) return;
+      if (++strangers.current >= 2) setSpinning(null);
+    },
+    onQuiet: () => setSpinning(null),
+  });
+  const spin = (item: ShelfItem) => {
+    setSpinning({ id: item.id, how: "tapped", at: Date.now(), track: null });
+    fetch(`/api/shelf/${token}/spin`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id }) }).catch(() => {});
+  };
+
+  /* night: dark instead of the slideshow; the camera wakes it */
+  const [clock, setClock] = useState(() => Date.now());
+  const [awakeUntil, setAwakeUntil] = useState(0);
+  useEffect(() => {
+    if (!kiosk) return;
+    const t = setInterval(() => {
+      const n = Date.now();
+      setClock(n);
+      const s = spinningNow.current;
+      if (s && n - s.at > (s.how === "heard" ? HEARD_FOR_MS : TAPPED_FOR_MS)) setSpinning(null);
+    }, 15_000);
+    return () => clearInterval(t);
+  }, [kiosk]);
+  const night = !!opts?.night && isNight(opts.night, new Date(clock));
+  // (A record heard that the wall doesn't have — the collection just changed — isn't shown, so doesn't count.)
+  const spinItem = spinning && items ? items.find((i) => i.id === spinning.id) ?? null : null;
+  const dark = kiosk && idle && night && !spinItem && clock >= awakeUntil;
+  const eye = useMotion(dark && !!opts?.motion, () => setAwakeUntil(Date.now() + MOTION_AWAKE_MS));
+  // The camera must be allowed by someone at the tablet, in daylight.
+  const [cameraOk, setCameraOk] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!kiosk || !opts?.motion) return;
+    permissionOf("camera").then((st) => setCameraOk(st === "granted" || (st === "unknown" && localStorage.getItem("shelf-camera") === "1")));
+  }, [kiosk, opts?.motion, eye]);
+
   /* keep the screen on while the wall is showing */
   useEffect(() => {
     if (!kiosk) return;
@@ -158,7 +316,8 @@ export function ShelfDisplay({
     const t = setInterval(() => {
       if (Date.now() - lastTouch.current < IDLE_MS) return;
       setIdle((was) => {
-        if (!was && Date.now() - loadedAt.current > RELOAD_AFTER_MS) window.location.reload();
+        // (Not mid-record: the reload would forget what's playing.)
+        if (!was && Date.now() - loadedAt.current > RELOAD_AFTER_MS && !spinningNow.current) window.location.reload();
         return true;
       });
       setOpenId(null);
@@ -298,6 +457,7 @@ export function ShelfDisplay({
             </label>
             <div className="hidden sm:block"><SortSwitch sort={sort} onChange={(v) => changeView(() => setSort(v))} /></div>
             <GlassButton onClick={surprise} label="Surprise me"><Shuffle className="w-[18px] h-[18px]" /></GlassButton>
+            {listening && <EarButton status={ear.status} onAllow={ear.allow} />}
             {kiosk && canFullscreen && (
               <GlassButton onClick={() => document.documentElement.requestFullscreen?.().catch(() => {})} label="Full screen">
                 <Maximize className="w-[18px] h-[18px]" />
@@ -322,6 +482,23 @@ export function ShelfDisplay({
               </>
             )}
           </div>
+          {listening && (ear.status === "ask" || ear.status === "blocked") ? (
+            <Ask
+              icon={<Mic className="w-4 h-4" />}
+              text={ear.status === "ask"
+                ? "This shelf can listen for the record that's playing and show it."
+                : "The microphone is blocked for this page — allow it in the tablet's settings, then tap Try again."}
+              action={ear.status === "ask" ? "Allow the microphone" : "Try again"}
+              onAction={ear.allow}
+            />
+          ) : kiosk && opts?.motion && cameraOk === false ? (
+            <Ask
+              icon={<Camera className="w-4 h-4" />}
+              text="At night the screen goes dark; the front camera can wake it when someone walks up. Nothing it sees leaves the tablet."
+              action="Allow the camera"
+              onAction={() => allowCamera().then((ok) => { if (ok) localStorage.setItem("shelf-camera", "1"); setCameraOk(ok); })}
+            />
+          ) : null}
           <div className="h-px bg-gradient-to-r from-transparent via-white/10 to-transparent" />
         </header>
 
@@ -399,16 +576,36 @@ export function ShelfDisplay({
           next={openIndex >= 0 && openIndex < ordered.length - 1 ? () => setOpenId(ordered[openIndex + 1].id) : undefined}
           upNext={openIndex >= 0 ? ordered[openIndex + 1] : undefined}
           onArtist={artist === opened.artist ? undefined : () => openArtist(opened.artist)}
+          spinning={spinning?.id === opened.id ? spinning : null}
+          onSpin={kiosk ? () => (spinning?.id === opened.id ? setSpinning(null) : spin(opened)) : undefined}
         />
       )}
 
-      {idle && (
-        <Slideshow
-          items={items}
-          title={title}
-          onWake={() => { lastTouch.current = Date.now(); swallowUntil.current = Date.now() + 600; setIdle(false); }}
-        />
+      {/* what's on the turntable, while someone browses */}
+      {spinItem && !idle && (
+        <button
+          onClick={() => setOpenId(spinItem.id)}
+          className="absolute left-1/2 -translate-x-1/2 z-30 max-w-[min(30rem,calc(100vw-2rem))] flex items-center gap-3 rounded-full bg-[#1b1b1d]/90 backdrop-blur-xl ring-1 ring-white/10 py-2 pl-2 pr-5 shadow-[0_20px_40px_-12px_rgba(0,0,0,0.8)] animate-[shelf-rise_.5s_ease_both]"
+          style={{ bottom: "max(1.25rem, env(safe-area-inset-bottom))" }}
+        >
+          <div className="relative w-10 h-10 shrink-0 rounded-full shelf-disc animate-[spin_4s_linear_infinite]">
+            <div className="absolute inset-[30%] rounded-full bg-center bg-cover bg-[#3a3a3a]" style={spinItem.cover ? { backgroundImage: `url("${spinItem.cover}")` } : undefined} />
+          </div>
+          <span className="min-w-0 text-left">
+            <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-[0.2em] text-white/50"><Eq /> Now spinning</span>
+            <span className="block text-sm font-medium text-white/90 truncate">{spinItem.title} <span className="text-white/45 font-normal">· {spinItem.artist}</span></span>
+          </span>
+        </button>
       )}
+
+      {idle && (() => {
+        const wake = () => { lastTouch.current = Date.now(); swallowUntil.current = Date.now() + 600; setIdle(false); };
+        if (spinItem && spinning) {
+          return <NowSpinning token={token} item={spinItem} spinning={spinning} onWake={() => { wake(); setOpenId(spinItem.id); }} />;
+        }
+        if (dark) return <NightScreen onWake={wake} />;
+        return <Slideshow items={items} title={title} onWake={wake} />;
+      })()}
     </Stage>
   );
 }
@@ -552,13 +749,16 @@ function Tile({ item, onOpen, sub }: { item: ShelfItem; onOpen: () => void; sub?
   return (
     <button
       onClick={onOpen}
-      className="group text-left outline-none"
+      className="group relative text-left outline-none"
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 220px" }}
     >
       <Cover
         item={item}
         className="aspect-square rounded-[6px] shadow-[0_14px_30px_-12px_rgba(0,0,0,0.9)] ring-1 ring-white/[0.06] transition-transform duration-200 group-active:scale-[0.96]"
       />
+      {isNew(item) && (
+        <span className="absolute left-2 top-2 rounded-full bg-black/60 backdrop-blur-md ring-1 ring-white/15 px-2 py-[3px] text-[10px] leading-none font-semibold uppercase tracking-[0.14em] text-white/90">New</span>
+      )}
       <div className="mt-2.5 px-0.5">
         <div className="text-[13.5px] leading-snug font-medium text-white/90 truncate">{item.title}</div>
         <div className="text-[12.5px] leading-snug text-white/45 truncate">{sub ?? item.artist}</div>
@@ -657,8 +857,19 @@ function useRelease(token: string, id: number | undefined) {
   return rel;
 }
 
+/** The track playing now, kept up to date as the record plays. */
+function useCurrentPosition(rel: ShelfRelease | "failed" | null, track: Spinning["track"]) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!track) return;
+    const t = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(t);
+  }, [track]);
+  return currentPosition(rel, track, now);
+}
+
 function RecordView({
-  token, item, onClose, prev, next, upNext, onArtist,
+  token, item, onClose, prev, next, upNext, onArtist, spinning, onSpin,
 }: {
   token: string;
   item: ShelfItem;
@@ -668,8 +879,13 @@ function RecordView({
   upNext?: ShelfItem;
   /** Open this artist's page; absent when it's the page underneath. */
   onArtist?: () => void;
+  /** This record is on the turntable. */
+  spinning?: Spinning | null;
+  /** "Spinning this" / "Stop" — the tablet only. */
+  onSpin?: () => void;
 }) {
   const rel = useRelease(token, item.id);
+  const playing = useCurrentPosition(rel, spinning?.track ?? null);
   const [flipped, setFlipped] = useState(false);
   const back = rel && rel !== "failed" ? rel.images[1] : undefined;
 
@@ -712,17 +928,7 @@ function RecordView({
     else if (!s.scroll && dy > 110 && dy > Math.abs(dx) * 1.4) onClose();
   };
 
-  const sides = useMemo(() => {
-    if (!rel || rel === "failed") return [];
-    const groups: { side: string; tracks: ShelfRelease["tracks"] }[] = [];
-    for (const t of rel.tracks) {
-      const side = t.position.match(/^([A-Z])/)?.[1] ?? (t.position.match(/^(\d+)-/)?.[1] ? `Disc ${t.position.split("-")[0]}` : "");
-      let g = groups[groups.length - 1];
-      if (!g || g.side !== side) groups.push((g = { side, tracks: [] }));
-      g.tracks.push(t);
-    }
-    return groups;
-  }, [rel]);
+  const sides = useMemo(() => (!rel || rel === "failed" ? [] : groupSides(rel.tracks)), [rel]);
 
   // The album's year first; this copy's pressing year beside it when different.
   const pressed = rel && rel !== "failed" && rel.released ? Number(rel.released.slice(0, 4)) || item.year : item.year;
@@ -808,6 +1014,14 @@ function RecordView({
           )}
           <h2 className="shrink-0 mt-2 pb-[0.06em] font-display text-[2rem] sm:text-4xl lg:text-[3.4rem] leading-[1.04] font-semibold tracking-tight line-clamp-3">{item.title}</h2>
           <p className="shrink-0 mt-4 text-[15px] text-white/60 leading-relaxed">{meta.join("  ·  ")}</p>
+          {onSpin && (
+            <button
+              onClick={onSpin}
+              className={`shrink-0 self-start mt-4 inline-flex items-center gap-2 h-10 pl-3.5 pr-4 rounded-full text-sm font-medium transition-colors ${spinning ? "bg-white text-black" : "bg-white/10 text-white/85 active:bg-white/20"}`}
+            >
+              {spinning ? <><Square className="w-3.5 h-3.5 fill-current" /> Stop</> : <><Disc3 className="w-4 h-4" /> Spinning this</>}
+            </button>
+          )}
           {(item.styles.length > 0 || item.genres.length > 0) && (
             <div className="shrink-0 mt-4 flex flex-wrap gap-1.5">
               {(item.styles.length ? item.styles : item.genres).slice(0, 6).map((g) => (
@@ -833,8 +1047,8 @@ function RecordView({
                     <ol className="space-y-0.5">
                       {g.tracks.map((t, i) => (
                         <li key={i} className="flex items-baseline gap-3 py-1.5 border-b border-white/[0.06]">
-                          <span className="w-7 shrink-0 text-[13px] text-white/35 tabular-nums">{t.position}</span>
-                          <span className="flex-1 text-[15px] text-white/90 leading-snug">{t.title}</span>
+                          <span className="w-7 shrink-0 text-[13px] text-white/35 tabular-nums">{t.position === playing ? <Eq /> : t.position}</span>
+                          <span className={`flex-1 text-[15px] leading-snug ${t.position === playing ? "text-white font-semibold" : "text-white/90"}`}>{t.title}</span>
                           {t.duration && <span className="text-[13px] text-white/35 tabular-nums">{t.duration}</span>}
                         </li>
                       ))}
@@ -896,7 +1110,17 @@ function Slideshow({ items, title, onWake }: { items: ShelfItem[]; title: string
       const j = Math.floor(Math.random() * (i + 1));
       [a[i], a[j]] = [a[j], a[i]];
     }
-    return a;
+    const t = Date.now();
+    const fresh = a.filter((i) => isNew(i, t));
+    const rest = a.filter((i) => !isNew(i, t));
+    if (!fresh.length || !rest.length) return a.map((item) => ({ item, fresh: isNew(item, t) }));
+    // The week's new records come round every fourth slide.
+    const out: { item: ShelfItem; fresh: boolean }[] = [];
+    rest.forEach((item, k) => {
+      if (k % 3 === 0) out.push({ item: fresh[(k / 3) % fresh.length], fresh: true });
+      out.push({ item, fresh: false });
+    });
+    return out;
   }, [items]);
   const [i, setI] = useState(0);
   const [now, setNow] = useState(() => new Date());
@@ -908,7 +1132,7 @@ function Slideshow({ items, title, onWake }: { items: ShelfItem[]; title: string
   }, []);
   // Have the next cover in hand before its turn.
   useEffect(() => {
-    const nxt = deck[(i + 1) % deck.length];
+    const nxt = deck[(i + 1) % deck.length]?.item;
     if (nxt?.cover) new Image().src = nxt.cover;
   }, [i, deck]);
 
@@ -921,28 +1145,39 @@ function Slideshow({ items, title, onWake }: { items: ShelfItem[]; title: string
       className="fixed inset-0 z-50 bg-black cursor-pointer animate-[shelf-fade_1.2s_ease_both]"
       onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); onWake(); }}
     >
-      {prev && <Slide key={`p${i}`} item={prev} leaving />}
-      <Slide key={`c${i}`} item={cur} />
+      {prev && <Slide key={`p${i}`} item={prev.item} fresh={prev.fresh} leaving />}
+      <Slide key={`c${i}`} item={cur.item} fresh={cur.fresh} />
+      <Clock now={now} />
+      <Footer title={title} />
+    </div>
+  );
+}
 
-      <div className="absolute left-8 lg:left-12 z-10" style={{ top: "max(2rem, env(safe-area-inset-top))" }}>
-        <div className="font-display text-6xl lg:text-7xl font-light tabular-nums tracking-tight text-white/90">
-          {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M$/i, "")}
-        </div>
-        <div className="mt-1 text-white/50 text-sm uppercase tracking-[0.25em]">
-          {now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}
-        </div>
-      </div>
-      <div className="absolute inset-x-0 bottom-0 z-10 flex items-center justify-between px-8 lg:px-12" style={{ paddingBottom: "max(2rem, env(safe-area-inset-bottom))" }}>
-        <span className="font-display text-xl text-white/70">{title}</span>
-        <span className="flex items-center gap-2.5 text-sm text-white/50 uppercase tracking-[0.2em]">
-          <span className="w-2 h-2 rounded-full bg-white/70 animate-pulse" /> Touch to browse
-        </span>
+const clockTime = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M$/i, "");
+
+function Clock({ now }: { now: Date }) {
+  return (
+    <div className="absolute left-8 lg:left-12 z-10" style={{ top: "max(2rem, env(safe-area-inset-top))" }}>
+      <div className="font-display text-6xl lg:text-7xl font-light tabular-nums tracking-tight text-white/90">{clockTime(now)}</div>
+      <div className="mt-1 text-white/50 text-sm uppercase tracking-[0.25em]">
+        {now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}
       </div>
     </div>
   );
 }
 
-function Slide({ item, leaving = false }: { item: ShelfItem; leaving?: boolean }) {
+function Footer({ title }: { title: string }) {
+  return (
+    <div className="absolute inset-x-0 bottom-0 z-10 flex items-center justify-between px-8 lg:px-12" style={{ paddingBottom: "max(2rem, env(safe-area-inset-bottom))" }}>
+      <span className="font-display text-xl text-white/70">{title}</span>
+      <span className="flex items-center gap-2.5 text-sm text-white/50 uppercase tracking-[0.2em]">
+        <span className="w-2 h-2 rounded-full bg-white/70 animate-pulse" /> Touch to browse
+      </span>
+    </div>
+  );
+}
+
+function Slide({ item, fresh = false, leaving = false }: { item: ShelfItem; fresh?: boolean; leaving?: boolean }) {
   return (
     <div className={`absolute inset-0 ${leaving ? "animate-[shelf-fade-out_1.8s_ease_both]" : "animate-[shelf-fade_1.8s_ease_both]"}`}>
       {item.cover && (
@@ -960,11 +1195,164 @@ function Slide({ item, leaving = false }: { item: ShelfItem; leaving?: boolean }
           </div>
         </div>
         <div className="text-center px-8 max-w-3xl">
+          {fresh && (
+            <div className="mb-3 inline-flex rounded-full bg-white px-3 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-black">New on the shelf</div>
+          )}
           <div className="font-display text-4xl lg:text-5xl font-semibold tracking-tight leading-tight line-clamp-2">{item.title}</div>
           <div className="mt-2 text-lg text-white/60">
             {item.artist}{yearOf(item) ? ` · ${yearOf(item)}` : ""}
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── now spinning ───────────────────────────────────────────────────────── */
+
+/** The idle screen while a record plays: it, turning, and where it's got to. */
+function NowSpinning({ token, item, spinning, onWake }: { token: string; item: ShelfItem; spinning: Spinning; onWake: () => void }) {
+  const rel = useRelease(token, item.id);
+  const playing = useCurrentPosition(rel, spinning.track);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const c = setInterval(() => setNow(new Date()), 10_000);
+    return () => clearInterval(c);
+  }, []);
+  const sides = rel && rel !== "failed" ? groupSides(rel.tracks) : [];
+  const side = sides.find((g) => g.tracks.some((t) => t.position === playing)) ?? (sides.length === 1 ? sides[0] : null);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black cursor-pointer overflow-hidden animate-[shelf-fade_1.2s_ease_both]"
+      onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); onWake(); }}
+    >
+      {item.cover && (
+        <div
+          className="absolute -inset-[15%] bg-center bg-cover"
+          style={{ backgroundImage: `url("${item.cover}")`, filter: "blur(80px) saturate(1.6) brightness(0.5)" }}
+        />
+      )}
+      <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-transparent to-black/60" />
+      <div className="relative h-full flex flex-col landscape:flex-row items-center justify-center gap-10 landscape:gap-16 px-8 lg:px-14 py-28">
+        <div
+          className="relative shrink-0"
+          style={{ ["--s" as string]: side ? "min(44vh, 34vw)" : "min(52vh, 40vw)", width: "calc(var(--s) * 1.32)", height: "var(--s)" } as React.CSSProperties}
+        >
+          <Disc cover={item.cover} />
+          <div className="absolute left-0 top-0" style={{ width: "var(--s)", height: "var(--s)" }}>
+            <Cover item={item} eager className="w-full h-full rounded-[4px] shadow-[0_50px_100px_-25px_rgba(0,0,0,0.9)]" />
+          </div>
+        </div>
+        <div className="min-w-0 w-full max-w-xl text-center landscape:text-left">
+          <div className="flex items-center justify-center landscape:justify-start gap-2.5 text-sm uppercase tracking-[0.25em] text-white/60">
+            <Eq /> Now spinning
+          </div>
+          <div className="mt-3 font-display text-4xl lg:text-5xl font-semibold tracking-tight leading-tight line-clamp-2 pb-[0.06em]">{item.title}</div>
+          <div className="mt-2 text-lg text-white/60">{item.artist}{yearOf(item) ? ` · ${yearOf(item)}` : ""}</div>
+          {side && (
+            <div className="mt-8 text-left max-h-[38vh] overflow-hidden">
+              {side.side && <p className="text-xs uppercase tracking-[0.22em] text-white/40 mb-2">{side.side.length === 1 ? `Side ${side.side}` : side.side}</p>}
+              <ol>
+                {side.tracks.map((t, i) => (
+                  <li key={i} className={`flex items-baseline gap-3 py-1 transition-colors duration-700 ${t.position === playing ? "text-white" : "text-white/45"}`}>
+                    <span className="w-7 shrink-0 text-[13px] tabular-nums">{t.position === playing ? <Eq /> : t.position}</span>
+                    <span className={`flex-1 min-w-0 truncate text-[16px] leading-snug ${t.position === playing ? "font-semibold" : ""}`}>{t.title}</span>
+                    {t.duration && <span className="text-[13px] tabular-nums opacity-70">{t.duration}</span>}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
+      </div>
+      <Clock now={now} />
+      <div className="absolute inset-x-0 bottom-0 z-10 flex justify-end px-8 lg:px-12" style={{ paddingBottom: "max(2rem, env(safe-area-inset-bottom))" }}>
+        <span className="flex items-center gap-2.5 text-sm text-white/50 uppercase tracking-[0.2em]">
+          <span className="w-2 h-2 rounded-full bg-white/70 animate-pulse" /> Touch to see it
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Three bars bouncing: playing. */
+function Eq() {
+  return (
+    <span className="inline-flex items-end gap-[2px] h-3 w-3.5 align-[-1px]" aria-hidden>
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="w-[3px] h-full rounded-[1px] bg-current origin-bottom animate-[shelf-eq_0.9s_ease-in-out_infinite]"
+          style={{ animationDelay: `${i * -0.3}s` }}
+        />
+      ))}
+    </span>
+  );
+}
+
+/* ── night ──────────────────────────────────────────────────────────────── */
+
+// The clock moves now and then, so nothing stays lit in one place all night.
+const NIGHT_SPOTS: React.CSSProperties[] = [
+  { left: "10%", top: "12%" }, { right: "12%", top: "20%" }, { left: "38%", top: "44%" },
+  { left: "14%", bottom: "16%" }, { right: "10%", bottom: "12%" },
+];
+
+/** Night: black, a faint clock; a tap (or the camera) wakes it. */
+function NightScreen({ onWake }: { onWake: () => void }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 20_000);
+    return () => clearInterval(t);
+  }, []);
+  const spot = NIGHT_SPOTS[Math.floor(now.getTime() / (6 * 60_000)) % NIGHT_SPOTS.length];
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black cursor-pointer animate-[shelf-fade_2.5s_ease_both]"
+      onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); onWake(); }}
+    >
+      <div className="absolute font-display text-5xl font-light tabular-nums tracking-tight text-white/[0.14] transition-all duration-1000" style={spot}>
+        {clockTime(now)}
+      </div>
+    </div>
+  );
+}
+
+/* ── the tablet asking for things ───────────────────────────────────────── */
+
+const EAR_LABEL: Record<ListenStatus, string> = {
+  off: "Not listening",
+  ask: "Allow the microphone",
+  blocked: "The microphone is blocked",
+  unsupported: "This tablet can't listen",
+  paused: "Tap to listen",
+  listening: "Listening for records",
+  naming: "Naming what's playing…",
+};
+
+function EarButton({ status, onAllow }: { status: ListenStatus; onAllow: () => void }) {
+  const on = status === "listening" || status === "naming";
+  return (
+    <button
+      onClick={onAllow}
+      aria-label={EAR_LABEL[status]}
+      title={EAR_LABEL[status]}
+      className={`relative h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-full bg-white/[0.07] ring-1 ring-white/[0.06] active:bg-white/20 transition-colors ${on ? "text-white/75" : "text-white/40"}`}
+    >
+      {on ? <Mic className="w-[18px] h-[18px]" /> : <MicOff className="w-[18px] h-[18px]" />}
+      {on && <span className={`absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-emerald-400 ${status === "naming" ? "animate-pulse" : ""}`} />}
+    </button>
+  );
+}
+
+function Ask({ icon, text, action, onAction }: { icon: React.ReactNode; text: string; action: string; onAction: () => void }) {
+  return (
+    <div className="px-4 sm:px-6 lg:px-10 pb-3">
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2 rounded-2xl bg-white/[0.06] ring-1 ring-white/[0.08] px-4 py-3">
+        <span className="shrink-0 text-white/60">{icon}</span>
+        <p className="flex-1 min-w-[12rem] text-sm text-white/70 leading-snug">{text}</p>
+        <button onClick={onAction} className="shrink-0 h-9 px-4 rounded-full bg-white text-black text-sm font-medium active:bg-white/80">{action}</button>
       </div>
     </div>
   );

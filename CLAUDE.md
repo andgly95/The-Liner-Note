@@ -300,6 +300,38 @@ their record shelf. Owner turns it on from their profile (`ShelfSettings`).
 - **Artists**: the fourth order ("Artists") is a grid of circles, A–Z; tapping
   one (or the artist name in a record) opens their page — every record, oldest
   first, swiping through only theirs. "A–Z" is records in artist order.
+- **New on the shelf**: records added in the last 7 days get a "New" tag on
+  the wall and come round every fourth slide, tagged, in the slideshow.
+- **The tablet's options** (`shelves.options`, migration 10; `ShelfOptions`):
+  set on the profile, read by the tablet from the SSR'd page and
+  `GET /api/shelf/[token]/state` every 2 min. Every tablet-only route
+  (`state`, `listen`, `spin`) uses `shelfForTablet` — the friends' link 404s.
+- **Now spinning** (`use-listener.ts`, `/api/shelf/[token]/listen`,
+  `shelf-listen.ts`, `shelf-match.ts`): with "Hear what's playing" on, the
+  tablet measures the microphone locally and sends a 10 s clip (WebM/Opus,
+  MP4/AAC on iPads) only on sustained sound — after a quiet spell, then a
+  re-check every 8 min; misses back off 20 s → 1 → 5 → 15 min → hourly. Sound
+  counts as playing at 12 dB over the learnt quiet, or over -50 dBFS whatever
+  the quiet (music already on when listening starts teaches it nothing). The Pi asks
+  AudD (`AUDD_API_TOKEN`; `test` = 10 a day; capped 20/h, 100/day per shelf
+  in memory) and drops the audio. `matchHeard` needs the artist AND the album
+  title or the song on the record's tracklist (`release_cache`); "Various"
+  needs both; Discogs' "A = B" names match either half. Idle → the
+  NowSpinning screen (current side, current track walked on by durations from
+  AudD's timecode) instead of the slideshow; browsing → a pill. Ends after
+  3 min quiet, two songs in a row not on the shelf, or 40 min unheard.
+  "Spinning this" on a record (kiosk) does it by hand (60 min). Plays go into
+  `spins` (one row per play; the same record within 45 min extends it) —
+  the profile's "Played on the shelf" with "Log it" → `/album/find`. The
+  12 h reload waits while something is spinning. iOS needs a tap before the
+  AudioContext runs ("paused"; any tap resumes it, capture phase).
+- **Night** (`options.night`, tablet's local time, may wrap midnight): idle
+  → black with a faint drifting clock instead of the slideshow. With
+  `motion`, `use-motion.ts` runs the front camera only while dark (32×24
+  frames: 6% of pixels changing twice running, or 30% at once — a light
+  coming on) and wakes the slideshow for
+  2 min; nothing leaves the tablet. Permission prompts never appear on the
+  dark screen: the wall shows "Allow the microphone/camera" banners instead.
 
 
 ## The AI tools (More sheet)

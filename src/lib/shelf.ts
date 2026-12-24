@@ -34,6 +34,18 @@ export interface ShelfRow {
   snapshot: string | null;
   snapshot_at: number | null;
   created_at: number;
+  options: string | null;     // ShelfOptions as JSON; NULL = all off
+}
+
+/** What the tablet does beyond showing the wall — set by the owner on their
+ *  profile, read by the tablet. Times are the tablet's own clock. */
+export interface ShelfOptions {
+  /** The tablet's microphone listens for a record playing and names it. */
+  listen: boolean;
+  /** Dark instead of the slideshow between these times ("23:00"–"07:00"). */
+  night: { from: string; to: string } | null;
+  /** While dark, the front camera watches for someone walking up. */
+  motion: boolean;
 }
 
 /** One record on the shelf — what the grid needs, nothing personal. */
@@ -95,6 +107,30 @@ export function shelfForToken(token: string): ShelfRow | null {
 
 /** Opened with the friends' link rather than the tablet's code. */
 export const isShareToken = (shelf: ShelfRow, token: string) => shelf.share_token === normalizeToken(token);
+
+/** The shelf only the TABLET's code opens — for what a friend's link must
+ *  never reach (the microphone, the options, the play log). */
+export function shelfForTablet(token: string): ShelfRow | null {
+  const shelf = shelfForToken(token);
+  return shelf && !isShareToken(shelf, token) ? shelf : null;
+}
+
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export function shelfOptions(shelf: ShelfRow): ShelfOptions {
+  let o: Partial<ShelfOptions> = {};
+  try { o = shelf.options ? JSON.parse(shelf.options) : {}; } catch {}
+  const night = o.night && TIME.test(o.night.from) && TIME.test(o.night.to) && o.night.from !== o.night.to ? o.night : null;
+  return { listen: o.listen === true, night, motion: o.motion === true && !!night };
+}
+
+export function saveShelfOptions(userId: number, change: Partial<ShelfOptions>): ShelfOptions | null {
+  const shelf = shelfForUser(userId);
+  if (!shelf) return null;
+  const next = { ...shelfOptions(shelf), ...change };
+  getDb().prepare("UPDATE shelves SET options = ? WHERE user_id = ?").run(JSON.stringify(next), userId);
+  return shelfOptions(shelfForUser(userId)!);
+}
 
 /** The friends' link, made on first ask for shelves from before it existed. */
 export function ensureShareToken(userId: number): ShelfRow | null {
@@ -237,7 +273,12 @@ type ReleaseWithTracks = DiscogsReleaseFull & {
   tracklist?: { position: string; title: string; duration?: string; type_?: string }[];
 };
 
-const snapshotItems = (shelf: ShelfRow): ShelfItem[] => (shelf.snapshot ? JSON.parse(shelf.snapshot) : []);
+export const snapshotItems = (shelf: ShelfRow): ShelfItem[] => (shelf.snapshot ? JSON.parse(shelf.snapshot) : []);
+
+/** The tracklist the Pi has for a release, however old; null if none yet. */
+export function storedTracks(id: number): ShelfTrack[] | null {
+  return storedRelease(id)?.release.tracks ?? null;
+}
 
 function storedRelease(id: number): { release: ShelfRelease; at: number } | null {
   const row = getDb().prepare("SELECT data, fetched_at FROM release_cache WHERE id = ?").get(id) as

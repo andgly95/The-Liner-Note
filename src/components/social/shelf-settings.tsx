@@ -1,9 +1,11 @@
 "use client";
 
 // Your shelf display, from your profile: turn it on, get the code to type on
-// the tablet, rename it, refresh it, change the link, turn it off.
+// the tablet, rename it, refresh it, change the link, turn it off — and what
+// the tablet does besides (hear what's playing, dark at night, wake on
+// motion), with what has played on it.
 import { useEffect, useState } from "react";
-import { Copy, Check, ExternalLink, Loader2, RefreshCw, Share2, Tablet, Users } from "lucide-react";
+import { Camera, Copy, Check, ExternalLink, Loader2, Mic, Moon, RefreshCw, Share2, Tablet, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
 import { sendLink } from "./share-collection";
@@ -17,6 +19,9 @@ interface Status {
   count?: number | null;
   saved?: number;
   snapshotAt?: number | null;
+  options?: { listen: boolean; night: { from: string; to: string } | null; motion: boolean };
+  canListen?: boolean;
+  spins?: { releaseId: number; artist: string; title: string; how: "heard" | "tapped"; startedAt: number }[];
 }
 
 const ago = (t: number) => {
@@ -34,10 +39,11 @@ export function ShelfSettings() {
   const [title, setTitle] = useState("");
   const [copied, setCopied] = useState(false);
   const [origin, setOrigin] = useState("");
+  const [hours, setHours] = useState<{ from: string; to: string } | null>(null);
 
   useEffect(() => {
     setOrigin(window.location.origin);
-    fetch("/api/shelf").then((r) => r.json()).then((b: Status) => { setS(b); setTitle(b.title ?? ""); }).catch(() => setS({ enabled: false }));
+    fetch("/api/shelf").then((r) => r.json()).then((b: Status) => { setS(b); setTitle(b.title ?? ""); setHours(b.options?.night ?? null); }).catch(() => setS({ enabled: false }));
   }, []);
 
   const act = async (action: string, extra: Record<string, unknown> = {}, method = "POST") => {
@@ -53,6 +59,7 @@ export function ShelfSettings() {
       if (!res.ok) throw Object.assign(new Error(b.error || "That didn't work"), { discogs: b.discogs === false });
       setS(b);
       setTitle(b.title ?? "");
+      setHours(b.options?.night ?? null);
     } catch (e) {
       setError({ text: e instanceof Error ? e.message : "That didn't work", discogs: (e as { discogs?: boolean }).discogs });
     } finally {
@@ -62,6 +69,11 @@ export function ShelfSettings() {
 
   if (!s) return null;
   const link = s.token ? `${origin}/shelf/${s.token}` : "";
+  const o = s.options ?? { listen: false, night: null, motion: false };
+  const setOptions = (change: Partial<typeof o>) => act("options", { options: change });
+  const saveHours = () => {
+    if (hours && o.night && hours.from && hours.to && hours.from !== hours.to && (hours.from !== o.night.from || hours.to !== o.night.to)) setOptions({ night: hours });
+  };
 
   if (!s.enabled) {
     return (
@@ -152,6 +164,73 @@ export function ShelfSettings() {
         </Button>
       </div>
 
+      <div className="space-y-3.5 pt-3 border-t">
+        <Toggle
+          icon={<Mic />}
+          title="Hear what's playing"
+          detail={s.canListen
+            ? "The tablet's microphone listens for a record on the turntable and shows it as Now spinning, track by track. Short clips go to AudD to name the song; nothing is kept."
+            : "Needs an AudD key on the Pi first (AUDD_API_TOKEN in .env.local)."}
+          on={o.listen}
+          disabled={!!busy || (!s.canListen && !o.listen)}
+          onChange={(v) => setOptions({ listen: v })}
+        />
+        <Toggle
+          icon={<Moon />}
+          title="Dark at night"
+          detail="Instead of the slideshow, a black screen with a faint clock. A tap wakes it, and so does a record starting if the shelf is listening."
+          on={!!o.night}
+          disabled={!!busy}
+          onChange={(v) => setOptions({ night: v ? hours ?? { from: "23:00", to: "07:00" } : null })}
+        />
+        {o.night && hours && (
+          <div className="flex items-center gap-2 pl-[1.625rem] text-sm text-muted-foreground">
+            <input type="time" aria-label="Dark from" value={hours.from} onChange={(e) => setHours({ ...hours, from: e.target.value })} onBlur={saveHours} className="px-2 py-1 rounded-md border border-input bg-background text-foreground" />
+            to
+            <input type="time" aria-label="Dark until" value={hours.to} onChange={(e) => setHours({ ...hours, to: e.target.value })} onBlur={saveHours} className="px-2 py-1 rounded-md border border-input bg-background text-foreground" />
+          </div>
+        )}
+        {o.night && (
+          <Toggle
+            icon={<Camera />}
+            title="Wake when someone walks up"
+            detail="While it's dark, the front camera watches for movement and brings the slideshow back. Nothing it sees leaves the tablet."
+            on={o.motion}
+            disabled={!!busy}
+            onChange={(v) => setOptions({ motion: v })}
+          />
+        )}
+      </div>
+
+      {!!s.spins?.length && (
+        <div className="space-y-2 pt-3 border-t">
+          <p className="text-xs font-medium text-muted-foreground">Played on the shelf</p>
+          <ul className="space-y-2">
+            {s.spins.map((sp) => (
+              <li key={`${sp.releaseId}-${sp.startedAt}`} className="flex items-center gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element -- the Pi's own copy of the cover */}
+                <img
+                  src={`/api/shelf/${s.token}/img/${sp.releaseId}/0`}
+                  alt=""
+                  className="w-10 h-10 shrink-0 rounded object-cover bg-muted"
+                  onError={(e) => { e.currentTarget.style.visibility = "hidden"; }}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm truncate">{sp.title}</p>
+                  <p className="text-xs text-muted-foreground truncate">{sp.artist} · {ago(sp.startedAt)}{sp.how === "tapped" ? " · tapped" : ""}</p>
+                </div>
+                <a
+                  href={`/album/find?artist=${encodeURIComponent(sp.artist)}&title=${encodeURIComponent(sp.title)}`}
+                  className="shrink-0 text-xs font-medium text-primary"
+                >
+                  Log it
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span>
           {s.count != null ? `${s.count.toLocaleString()} records` : "Not read yet"}
@@ -169,6 +248,7 @@ export function ShelfSettings() {
           <li>Open the shelf, then <b>Add to Home Screen</b> (iPad: Share button; Fire/Android: browser menu). It then opens straight to your shelf, full screen.</li>
           <li>Keep guests on the shelf: on an iPad, <b>Guided Access</b> (Settings → Accessibility); on a Fire tablet, a kiosk browser such as Fully Kiosk.</li>
           <li>Set the tablet&apos;s auto-lock to never while it&apos;s plugged in — the shelf also asks the screen to stay on, and drifts into a slideshow when nobody&apos;s browsing.</li>
+          <li>With <b>Hear what&apos;s playing</b> or the camera on, the shelf asks on the tablet — tap Allow there once. Stand the tablet where its microphone can hear the speakers.</li>
         </ul>
       </details>
 
@@ -197,5 +277,29 @@ function ErrorLine({ error }: { error: { text: string; discogs?: boolean } }) {
       {error.text}
       {error.discogs && <> — <a href="/api/auth/discogs" className="underline font-medium">sign in with Discogs</a></>}
     </p>
+  );
+}
+
+function Toggle({ icon, title, detail, on, disabled, onChange }: {
+  icon: React.ReactNode; title: string; detail: string; on: boolean; disabled?: boolean; onChange: (on: boolean) => void;
+}) {
+  return (
+    <div className="flex items-start gap-2.5">
+      <span className="shrink-0 mt-0.5 text-primary [&>svg]:w-4 [&>svg]:h-4">{icon}</span>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium">{title}</p>
+        <p className="text-xs text-muted-foreground">{detail}</p>
+      </div>
+      <button
+        role="switch"
+        aria-checked={on}
+        aria-label={title}
+        disabled={disabled}
+        onClick={() => onChange(!on)}
+        className={`relative shrink-0 mt-0.5 h-6 w-11 rounded-full transition-colors disabled:opacity-40 ${on ? "bg-primary" : "bg-input"}`}
+      >
+        <span className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-background shadow transition-transform ${on ? "translate-x-5" : ""}`} />
+      </button>
+    </div>
   );
 }

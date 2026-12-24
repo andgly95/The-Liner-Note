@@ -201,6 +201,25 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (user_id, subject, type)
   );
   `,
+  // 10 — the shelf tablet's own options (hear what's playing, dark at night,
+  // wake on motion: JSON, NULL = all off), and what has played on the shelf's
+  // turntable — heard by the tablet or tapped "Spinning this". One row per
+  // play (a re-check of the same record moves last_at on). The owner's own
+  // listening history: kept when the shelf is turned off.
+  `
+  ALTER TABLE shelves ADD COLUMN options TEXT;
+  CREATE TABLE spins (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    release_id INTEGER NOT NULL,
+    artist     TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    how        TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    last_at    INTEGER NOT NULL
+  );
+  CREATE INDEX spins_recent ON spins(user_id, last_at);
+  `,
 ];
 
 let db: Database.Database | null = null;
